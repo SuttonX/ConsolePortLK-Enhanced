@@ -17,6 +17,7 @@ Help:AddPage('Controller', nil, [[<HTML><BODY>
 		<a href="slash:/consoleport recalibrate">Click here to recalibrate your controller.</a>
 	</H2><br/>
 	<p align="left">
+		<a href="page:DualSense">|cff69ccf0DualSense with Steam Input and AzerothCore|r</a><br/><br/>
 		<a href="page:WoWpadX">|cff69ccf0WoWpadX|r</a> is recommended for any type of controller on Windows.
 		The controller layout you choose to use in-game is merely a graphical preference.
 	</p>
@@ -28,6 +29,32 @@ Help:AddPage('Controller', nil, [[<HTML><BODY>
 
 
 
+
+Help:AddPage('DualSense', 'Controller', [[<HTML><BODY>
+	<H1 align="center">DualSense with Steam Input</H1><br/>
+	<p align="left">
+		Select the PS5 layout and calibrate with your Steam template active.
+		Use L2 for Ctrl and R2 for Shift. Leave the triggers released when testing L1 and R1.<br/><br/>
+		|cff69ccf0L1 (F7)|r - Action Button 4<br/>
+		|cff69ccf0R1 (F8)|r - Target Nearest Enemy<br/>
+		|cff69ccf0Square (F12)|r - Move Steam's screenshot shortcut if it conflicts.<br/><br/>
+	</p>
+	<H2 align="left">Optional AzerothCore interaction</H2><br/>
+	<p align="left">
+		Only use this on a server with the iloot patch. Test .iloot in chat first.
+		In /macro create a macro containing just .iloot and place it on Action Button 4.
+		Keep a note of anything already in that slot.<br/><br/>
+		Press L1 near an NPC to interact, or near your own fresh solo kill to collect loot.
+		Use normal right-click for group loot. The server handles one corpse per press.<br/><br/>
+		With the optional ConsolePortSilent addon, use /cpsilent to check Silent Mode.
+		Use /cpsilent off to see routine messages or /cpsilent on to hide them again.<br/><br/>
+		With the optional ConsolePortContext addon and server extension, use /cpl1
+		to check the L1 preview. The action still requires a button press.<br/><br/>
+		If L1 behaves differently from F7, check the Steam layout. If both keys behave
+		differently from the macro, check the active action bar and disable any
+		Smart Interaction override on L1.
+	</p>
+</BODY></HTML>]])
 
 Help:AddPage('Changing modifiers', 'Controller', [[<HTML><BODY>
 	<H1 align="center">

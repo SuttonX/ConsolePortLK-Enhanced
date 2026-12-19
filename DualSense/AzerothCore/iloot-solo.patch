@@ -1,0 +1,139 @@
+--- a/src/InteractKey.cpp
++++ b/src/InteractKey.cpp
+@@ -30,6 +30,9 @@
+ #include "Timer.h"
+ #include "Unit.h"
+ #include "World.h"
++#include "WorldPacket.h"
++#include "WorldSession.h"
++#include "Creature.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -413,8 +416,90 @@
+         }
+     }
+ 
+-    // ---- command entry point ----
+-    bool HandleInteractCommand(ChatHandler* handler)
++    // Optional .iloot path. Only one personal corpse per command.
++    // Use normal session handlers so inventory errors, quest credit, money,
++    // ownership and per-slot checks stay in AzerothCore.
++    bool LootSoloCorpse(ChatHandler* handler, Player* player, Creature* corpse)
++    {
++        WorldSession* session = player->GetSession();
++        if (!session || !corpse || !player->IsAlive() || !corpse->isDead())
++            return true;
++
++        ObjectGuid const guid = corpse->GetGUID();
++        if (player->GetGroup() || corpse->GetLootRecipientGroup() ||
++            corpse->GetLootRecipientGUID() != player->GetGUID() ||
++            (corpse->loot.loot_type != LOOT_NONE && corpse->loot.loot_type != LOOT_CORPSE))
++        {
++            handler->SendSysMessage("ILoot: only personal solo kills. Use right-click for other loot.");
++            return true;
++        }
++
++        if (!corpse->IsWithinDistInMap(player, INTERACTION_DISTANCE) || !player->IsWithinLOSInMap(corpse))
++        {
++            handler->SendSysMessage("ILoot: move closer and check line of sight.");
++            return true;
++        }
++
++        auto release = [session, guid]()
++        {
++            WorldPacket closePacket(CMSG_LOOT_RELEASE, 8);
++            closePacket << guid;
++            session->HandleLootReleaseOpcode(closePacket);
++        };
++
++        // A previous .interact may have left this corpse open. Never use
++        // stale loot state as evidence that the new open was authorized.
++        if (player->GetLootGUID() == guid)
++            release();
++        if (player->GetLootGUID())
++        {
++            handler->SendSysMessage("ILoot: close the previous loot window first.");
++            return true;
++        }
++
++        WorldPacket openPacket(CMSG_LOOT, 8);
++        openPacket << guid;
++        session->HandleLootOpcode(openPacket);
++        if (player->GetLootGUID() != guid)
++        {
++            handler->SendSysMessage("ILoot: core did not open this corpse. Test a fresh kill with right-click.");
++            return true;
++        }
++
++        Loot& loot = corpse->loot;
++        auto active = [&]()
++        {
++            return player->GetLootGUID() == guid && loot.loot_type == LOOT_CORPSE &&
++                !player->GetGroup() && !corpse->GetLootRecipientGroup() &&
++                corpse->GetLootRecipientGUID() == player->GetGUID();
++        };
++        if (active() && loot.gold)
++        {
++            WorldPacket moneyPacket(CMSG_LOOT_MONEY, 0);
++            session->HandleLootMoneyOpcode(moneyPacket);
++        }
++
++        uint32 const slots = loot.GetMaxSlotInLootFor(player);
++        for (uint32 slot = 0; slot < slots && slot < 256 && active(); ++slot)
++        {
++            QuestItem* quest = nullptr;
++            LootItem* item = loot.LootItemInSlot(slot, player, &quest);
++            if (!item || item->is_looted || (item->is_blocked && !quest))
++                continue;
++
++            WorldPacket itemPacket(CMSG_AUTOSTORE_LOOT_ITEM, 1);
++            itemPacket << static_cast<uint8>(slot);
++            session->HandleAutostoreLootItemOpcode(itemPacket);
++        }
++
++        bool const empty = loot.isLooted();
++        if (player->GetLootGUID() == guid)
++            release();
++        handler->SendSysMessage(empty ? "ILoot: corpse empty." : "ILoot: loot remains. Check bag space and item restrictions.");
++        return true;
++    }
++
++    bool RunInteract(ChatHandler* handler, bool soloLoot)
+     {
+         if (!IsEnabled())
+         {
+@@ -481,6 +566,9 @@
+             return true;
+         }
+ 
++        if (soloLoot && best.kind == TargetKind::LootableCorpse)
++            return LootSoloCorpse(handler, player, best.object->ToCreature());
++
+         PerformInteract(player, best);
+ 
+         if (sConfigMgr->GetOption<bool>("InteractKey.AnnounceTarget", false))
+@@ -492,6 +580,15 @@
+         }
+         return true;
+     }
++    bool HandleInteractCommand(ChatHandler* handler)
++    {
++        return RunInteract(handler, false);
++    }
++
++    bool HandleILootCommand(ChatHandler* handler)
++    {
++        return RunInteract(handler, true);
++    }
+ }
+ 
+ // ---- script registration ----
+@@ -504,6 +601,7 @@
+     {
+         static ChatCommandTable table =
+         {
++            { "iloot", InteractKey::HandleILootCommand, SEC_PLAYER, Console::No },
+             { "interact", InteractKey::HandleInteractCommand, SEC_PLAYER, Console::No }
+         };
+         return table;

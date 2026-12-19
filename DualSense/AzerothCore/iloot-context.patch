@@ -1,0 +1,390 @@
+--- a/src/InteractKey.cpp
++++ b/src/InteractKey.cpp
+@@ -33,6 +33,9 @@
+ #include "WorldPacket.h"
+ #include "WorldSession.h"
+ #include "Creature.h"
++#include "Spell.h"
++#include "SpellInfo.h"
++#include <string>
+ 
+ #include <algorithm>
+ #include <array>
+@@ -77,6 +80,7 @@
+     {
+         None,
+         LootableCorpse,
++        QuestObject,
+         QuestGiver,
+         ServiceNpc,        // Vendor, Trainer, Banker, FlightMaster, Innkeeper, Auctioneer, Repair
+         GossipNpc,
+@@ -89,7 +93,8 @@
+     {
+         switch (kind)
+         {
+-            case TargetKind::LootableCorpse:   return 1;
++            case TargetKind::LootableCorpse:   return 0;
++            case TargetKind::QuestObject:      return 1;
+             case TargetKind::QuestGiver:       return 2;
+             case TargetKind::ServiceNpc:       return 3;
+             case TargetKind::GossipNpc:        return 4;
+@@ -285,7 +290,100 @@
+         }
+     }
+ 
+-    void CollectGameObjectCandidates(Player* player, float range, float coneRad, std::vector<Candidate>& out)
++    // Older Playerbot cores lack this predicate. Only allow unlocked direct use there.
++    template<class T>
++    auto DirectUseAllowed(T* go, Player* p, int) -> decltype(go->CanBeUsedDirectlyBy(p))
++    {
++        return go->CanBeUsedDirectlyBy(p);
++    }
++
++    template<class T>
++    bool DirectUseAllowed(T* go, Player*, long)
++    {
++        return !go->GetGOInfo()->GetLockId() && !go->HasGameObjectFlag(GO_FLAG_LOCKED);
++    }
++
++    bool QuestObjective(GameObject* go, Player* p)
++    {
++        if (p->HasQuestForGO(go->GetEntry()))
++            return true;
++        if (go->GetGoType() == GAMEOBJECT_TYPE_CHEST)
++            return go->ActivateToQuest(p);
++        // A questId of -1 can make a prop glow for everyone.
++        return go->GetGoType() == GAMEOBJECT_TYPE_GOOBER &&
++            go->GetGOInfo()->goober.questId > 0 && go->ActivateToQuest(p);
++    }
++
++    enum class UsePath { None, Direct, Open };
++
++    UsePath GetUsePath(GameObject* go, Player* p, bool quest, SpellInfo const*& opener)
++    {
++        opener = nullptr;
++        if (!go || !go->IsInWorld() || !go->isSpawned() || !go->GetGOInfo() ||
++            !p->IsAlive() || p->IsSpectator() || p->IsCharmed() || p->IsInFlight() ||
++            p->HasUnitState(UNIT_STATE_CONTROLLED) || p->m_mover != p ||
++            !p->HaveAtClient(go) || !p->CanSeeOrDetect(go) ||
++            !go->IsWithinDistInMap(p, go->GetInteractionDistance()) ||
++            !p->IsWithinLOSInMap(go) || go->GetGOInfo()->IconName == "Point" ||
++            go->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE) || go->HasGameObjectFlag(GO_FLAG_IN_USE) ||
++            !go->IsLootAllowedFor(p))
++            return UsePath::None;
++
++        auto const type = go->GetGoType();
++        if ((type == GAMEOBJECT_TYPE_CHEST || type == GAMEOBJECT_TYPE_GOOBER) &&
++            go->getLootState() != GO_READY)
++            return UsePath::None;
++        if (go->HasGameObjectFlag(GO_FLAG_INTERACT_COND) && !go->ActivateToQuest(p))
++            return UsePath::None;
++        if (!quest && ((type == GAMEOBJECT_TYPE_GOOBER && go->GetGOInfo()->goober.questId > 0) ||
++                       (type == GAMEOBJECT_TYPE_CHEST && go->GetGOInfo()->chest.questId)))
++            return UsePath::None;
++
++        // Only use a core-selected opening spell. No manual quest credit or item grants.
++        if (quest && go->GetGOInfo()->GetLockId())
++        {
++            opener = go->GetSpellForLock(p);
++            if (opener && !opener->IsPassive() && opener->HasEffect(SPELL_EFFECT_OPEN_LOCK) &&
++                go->IsAtInteractDistance(p, opener))
++                return UsePath::Open;
++        }
++        if (type == GAMEOBJECT_TYPE_CHEST || !DirectUseAllowed(go, p, 0))
++            return UsePath::None;
++        return UsePath::Direct;
++    }
++
++    void UseContextObject(Player* p, GameObject* go, bool quest)
++    {
++        if (!go || !p->GetSession() || p->IsNonMeleeSpellCast(false))
++            return;
++        SpellInfo const* opener = nullptr;
++        UsePath path = GetUsePath(go, p, quest, opener);
++        if (path == UsePath::None || (quest && !QuestObjective(go, p)))
++            return;
++        if (path == UsePath::Open)
++        {
++            SpellCastTargets targets;
++            targets.SetGOTarget(go);
++            WorldPacket cast(CMSG_CAST_SPELL, 24);
++            cast << uint8(0) << uint32(opener->Id) << uint8(0);
++            targets.Write(cast);
++            p->GetSession()->HandleCastSpellOpcode(cast);
++            return;
++        }
++
++        ObjectGuid const guid = go->GetGUID();
++        WorldPacket use(CMSG_GAMEOBJ_USE, 8);
++        use << guid;
++        p->GetSession()->HandleGameObjectUseOpcode(use);
++        if (quest)
++        {
++            WorldPacket report(CMSG_GAMEOBJ_REPORT_USE, 8);
++            report << guid;
++            p->GetSession()->HandleGameobjectReportUse(report);
++        }
++    }
++
++    void CollectGameObjectCandidates(Player* player, float range, float coneRad, std::vector<Candidate>& out, bool context)
+     {
+         std::list<GameObject*> gobs;
+         AnyGameObjectInRangeCheck check(player, range);
+@@ -302,9 +400,20 @@
+             if (!IsInteractableGameObjectType(go))
+                 continue;
+ 
++            bool quest = false;
++            if (context)
++            {
++                if (!go->isSpawned() || !go->GetGOInfo() || !player->HaveAtClient(go))
++                    continue;
++                quest = QuestObjective(go, player);
++                SpellInfo const* opener = nullptr;
++                if (GetUsePath(go, player, quest, opener) == UsePath::None)
++                    continue;
++            }
++
+             Candidate c;
+             c.object = go;
+-            c.kind = TargetKind::UsableGameObject;
++            c.kind = quest ? TargetKind::QuestObject : TargetKind::UsableGameObject;
+             c.distance = player->GetDistance(go);
+             out.push_back(c);
+         }
+@@ -407,6 +516,7 @@
+         switch (kind)
+         {
+             case TargetKind::LootableCorpse:   return "loot";
++            case TargetKind::QuestObject:      return "object";
+             case TargetKind::QuestGiver:       return "quest giver";
+             case TargetKind::ServiceNpc:       return "service NPC";
+             case TargetKind::GossipNpc:        return "NPC";
+@@ -499,28 +609,8 @@
+         return true;
+     }
+ 
+-    bool RunInteract(ChatHandler* handler, bool soloLoot)
+-    {
+-        if (!IsEnabled())
+-        {
+-            handler->PSendSysMessage("The interact command is disabled on this server.");
+-            return true;
+-        }
+-
+-        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+-        if (!player || !player->IsInWorld())
+-            return true;
+-        if (player->IsBeingTeleported() || player->IsInFlight())
+-            return true;
+-        if (!player->IsAlive())
+-        {
+-            // Dead players can still loot their corpse-runback target, but not much else.
+-            // Let the search proceed; if nothing interactable is found, the fail message handles it.
+-        }
+-
+-        if (!CheckAndStampCooldown(player))
+-            return true;
+-
++    Candidate FindInteraction(Player* player, bool context)
++    {
+         float const range = GetRange();
+         float const coneRad = GetConeRadians();
+ 
+@@ -539,9 +629,9 @@
+                         if (player->IsWithinDistInMap(creature, range))
+                         {
+                             TargetKind const kind = ClassifyCreature(creature, player);
+-                            if (kind != TargetKind::None)
++                            if (kind != TargetKind::None && (!context || kind != TargetKind::HostileCreature || ShouldTargetHostile()))
+                             {
+-                                // For current target, allow hostile even if config disables auto-pick
++                                // Keep legacy .interact targeting. L1 respects TargetHostile.
+                                 Candidate c;
+                                 c.object = creature;
+                                 c.kind = kind;
+@@ -556,18 +646,147 @@
+         }
+ 
+         CollectCreatureCandidates(player, range, coneRad, candidates);
+-        CollectGameObjectCandidates(player, range, coneRad, candidates);
+-
+-        Candidate best = PickBest(candidates);
++        CollectGameObjectCandidates(player, range, coneRad, candidates, context);
++
++        if (context)
++        {
++            candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
++                [player](Candidate const& c)
++                {
++                    if (!player->HaveAtClient(c.object) || !player->CanSeeOrDetect(c.object) ||
++                        !player->IsWithinLOSInMap(c.object))
++                        return true;
++                    if (c.kind != TargetKind::LootableCorpse)
++                        return false;
++                    Creature* corpse = c.object->ToCreature();
++                    return !corpse || player->GetGroup() || corpse->GetLootRecipientGroup() ||
++                        corpse->GetLootRecipientGUID() != player->GetGUID() ||
++                        (corpse->loot.loot_type != LOOT_NONE && corpse->loot.loot_type != LOOT_CORPSE) ||
++                        !corpse->IsWithinDistInMap(player, INTERACTION_DISTANCE);
++                }), candidates.end());
++        }
++        return PickBest(candidates);
++    }
++
++    // An addon may subscribe only for its own character. Never accept a target from chat.
++    struct Subscription
++    {
++        uint32 remaining = 45000;
++        uint32 nextScan = 0;
++        uint32 heartbeat = 0;
++        std::string last;
++    };
++    std::mutex subscriptionsMutex;
++    std::unordered_map<ObjectGuid, Subscription> subscriptions;
++
++    void Subscribe(Player* player, bool active)
++    {
++        std::lock_guard<std::mutex> guard(subscriptionsMutex);
++        if (active)
++            subscriptions[player->GetGUID()].remaining = 45000;
++        else
++            subscriptions.erase(player->GetGUID());
++    }
++
++    char const* Preview(Player* player)
++    {
++        if (!IsEnabled() || !player->IsInWorld() || !player->IsAlive() ||
++            player->IsBeingTeleported() || player->IsInFlight() || player->IsSpectator())
++            return "NONE";
++        Candidate best = FindInteraction(player, true);
++        switch (best.kind)
++        {
++            case TargetKind::LootableCorpse: return "LOOT";
++            case TargetKind::QuestObject: return "QUEST";
++            case TargetKind::QuestGiver: return "TALK";
++            case TargetKind::ServiceNpc: return "SERVICE";
++            case TargetKind::GossipNpc: return "TALK";
++            case TargetKind::UsableGameObject: return "USE";
++            case TargetKind::HostileCreature: return "HOSTILE";
++            default: return "NONE";
++        }
++    }
++
++    void UpdateContext(Player* player, uint32 diff)
++    {
++        if (!player || !player->GetSession())
++            return;
++        ObjectGuid const id = player->GetGUID();
++        {
++            std::lock_guard<std::mutex> guard(subscriptionsMutex);
++            auto it = subscriptions.find(id);
++            if (it == subscriptions.end())
++                return;
++            Subscription& sub = it->second;
++            if (diff >= sub.remaining)
++            {
++                subscriptions.erase(it);
++                return;
++            }
++            sub.remaining -= diff;
++            sub.heartbeat = sub.heartbeat > diff ? sub.heartbeat - diff : 0;
++            if (sub.nextScan > diff)
++            {
++                sub.nextScan -= diff;
++                return;
++            }
++            sub.nextScan = 350;
++        }
++
++        std::string const value = Preview(player);
++        {
++            std::lock_guard<std::mutex> guard(subscriptionsMutex);
++            auto it = subscriptions.find(id);
++            if (it == subscriptions.end())
++                return;
++            Subscription& sub = it->second;
++            if (sub.heartbeat && sub.last == value)
++                return;
++            sub.last = value;
++            sub.heartbeat = 2100;
++        }
++
++        WorldPacket packet;
++        ChatHandler::BuildChatPacket(packet, CHAT_MSG_WHISPER, LANG_ADDON,
++            player, player, std::string("CPL1Context1\t") + value);
++        player->SendDirectMessage(&packet);
++    }
++
++    bool RunInteract(ChatHandler* handler, bool soloLoot)
++    {
++        if (!IsEnabled())
++        {
++            handler->PSendSysMessage("The interact command is disabled on this server.");
++            return true;
++        }
++
++        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
++        if (!player || !player->IsInWorld())
++            return true;
++        if (player->IsBeingTeleported() || player->IsInFlight())
++            return true;
++        if (soloLoot && (!player->IsAlive() || player->IsSpectator()))
++            return true;
++
++        if (!CheckAndStampCooldown(player))
++            return true;
++
++        Candidate best = FindInteraction(player, soloLoot);
+         if (best.kind == TargetKind::None)
+         {
+             if (ShouldPrintFail())
+-                handler->PSendSysMessage("Nothing to interact with within {:.1f} yards.", range);
++                handler->PSendSysMessage("Nothing to interact with within {:.1f} yards.", GetRange());
+             return true;
+         }
+ 
+         if (soloLoot && best.kind == TargetKind::LootableCorpse)
+             return LootSoloCorpse(handler, player, best.object->ToCreature());
++
++        if (soloLoot && (best.kind == TargetKind::QuestObject || best.kind == TargetKind::UsableGameObject))
++        {
++            UseContextObject(player, best.object->ToGameObject(), best.kind == TargetKind::QuestObject);
++            return true;
++        }
+ 
+         PerformInteract(player, best);
+ 
+@@ -611,12 +830,31 @@
+ class interact_key_playerscript : public PlayerScript
+ {
+ public:
+-    interact_key_playerscript() : PlayerScript("interact_key_playerscript", { PLAYERHOOK_ON_LOGOUT }) { }
++    interact_key_playerscript() : PlayerScript("interact_key_playerscript", { PLAYERHOOK_ON_LOGOUT, PLAYERHOOK_ON_UPDATE, PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT }) { }
++
++    using PlayerScript::OnPlayerCanUseChat;
++
++    bool OnPlayerCanUseChat(Player* player, uint32 type, uint32 language, std::string& msg, Player* receiver) override
++    {
++        if (!player || player != receiver || type != CHAT_MSG_WHISPER || language != LANG_ADDON ||
++            (msg != "CPL1Context1\tON" && msg != "CPL1Context1\tOFF"))
++            return true;
++        InteractKey::Subscribe(player, msg == "CPL1Context1\tON");
++        return false;
++    }
++
++    void OnPlayerUpdate(Player* player, uint32 diff) override
++    {
++        InteractKey::UpdateContext(player, diff);
++    }
+ 
+     void OnPlayerLogout(Player* player) override
+     {
+         if (player)
++        {
++            InteractKey::Subscribe(player, false);
+             InteractKey::ForgetPlayer(player->GetGUID());
++        }
+     }
+ };
+ 
