@@ -14,6 +14,8 @@ Use a controller-to-keyboard/mouse mapper such as **GameNative**, **Steam Input*
 
 The maintainer previously played the original ConsolePortLK successfully on an **Android device using GameNative and a custom mapping setup**.  Enhanced development and testing used WoWPadX.  The Xbox LT/RT configuration below was also successfully tested on Windows using AntiMicroX with eight-direction arrow-key movement.  WoWPadX remains a documented option, with the tested input mappings below; it is not required.  Enhanced has not been separately tested with every mapper/device combination.
 
+**DualSense with Steam Input** — See the [PS5 template and calibration guide](DualSense/README.md) for a Linux installer, trigger assignments and the F12 screenshot shortcut.
+
 ### Tested configuration and compatibility
 
 **Enhanced development and in-game testing used WoWPadX with an Xbox controller and LT/RT rear triggers as the two modifiers.** In the example mapping below, LT holds Left Shift and RT holds Left Ctrl.

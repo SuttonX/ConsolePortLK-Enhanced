@@ -1,0 +1,7 @@
+## Interface: 30300
+## Title: ConsolePort |cff69ccf0Silent Mode|r
+## Notes: Hide routine .iloot and .interact messages. Use /cpsilent for settings.
+## Version: 1.0.0
+## SavedVariablesPerCharacter: ConsolePortSilentDisabled
+
+ConsolePortSilent.lua
