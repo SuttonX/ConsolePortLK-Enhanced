@@ -1,0 +1,8 @@
+## Interface: 30300
+## Title: ConsolePort |cff69ccf0L1 Context|r
+## Notes: Preview the .iloot action on L1. Requires the AzerothCore context patch. Use /cpl1.
+## Version: 0.1.0
+## OptionalDeps: ConsolePort, ConsolePortBar
+## SavedVariablesPerCharacter: ConsolePortContextDisabled
+
+ConsolePortContext.lua
